@@ -50,6 +50,7 @@ import {
   killProcessTree,
   loadAcpConfig,
   removeFolder,
+  resolveExecutable,
   loadSkillRegistry,
   routeTask2D,
   scrubSecretsAndPii,
@@ -372,7 +373,9 @@ const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
 // Read from the branch tasks start from: not what happens to be checked out, and not what an agent has edited.
 function hasNpmTestScript({ rootPath, mainBranch }: Workspace): boolean {
   try {
-    const manifest = execFileSync("git", ["show", `${mainBranch}:package.json`, "--"],
+    // Not the bare name: Windows would take a git.exe lying in the repository.
+    const git = resolveExecutable("git", ["show", `${mainBranch}:package.json`, "--"], { cwd: rootPath });
+    const manifest = execFileSync(git.command, git.args,
       { cwd: rootPath, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5_000 });
     return Boolean(JSON.parse(manifest).scripts?.test);
   } catch {
