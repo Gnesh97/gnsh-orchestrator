@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { loadAcpConfig, ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { SKILL_BUDGET_LIMIT, TASK_PROFILES, skillBudget, type AdapterContract, type AdapterRunInput, type CreateSpecInput, type SkillScope } from "@acp/shared";
 import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
@@ -25,7 +25,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-interface Launch { input: AdapterRunInput; args: string[]; deny: string[]; resumed?: boolean }
+interface Launch { input: AdapterRunInput; args: string[]; deny: string[]; allow: string[]; resumed?: boolean }
 /** `scripts` are used up first, one per launch. */
 interface Agent { script: string; scripts: string[]; onLaunch?: (launch: Launch) => void }
 
@@ -33,8 +33,8 @@ interface Agent { script: string; scripts: string[]; onLaunch?: (launch: Launch)
 function recorder(id: string, launches: Launch[], agent: Agent): AdapterContract {
   const real = getAdapter(id);
   const record = (input: AdapterRunInput, args: string[], resumed = false) => {
-    const deny = input.settingsFile ? JSON.parse(fs.readFileSync(input.settingsFile, "utf8")).permissions?.deny ?? [] : [];
-    const launch = { input, args, deny, resumed };
+    const { deny = [], allow = [] } = input.settingsFile ? JSON.parse(fs.readFileSync(input.settingsFile, "utf8")).permissions ?? {} : {};
+    const launch = { input, args, deny, allow, resumed };
     launches.push(launch);
     agent.onLaunch?.(launch);
     return { command: process.execPath, args: ["-e", agent.scripts.shift() ?? agent.script], cwd: input.cwd };
@@ -109,6 +109,82 @@ function setup(adapterId = "claude-code", { withSkills = true, script = "", scri
 
 const ref = (name: string, scope: SkillScope = "global") => ({ scope, name });
 const PREFIX = TASK_PROFILES.quick_fix.promptPrefix;
+
+describe("test commands of a run", () => {
+  const command = (name: string, ...args: string[]) => ({ command: name, args, timeoutSec: 60 });
+  const verify = { build: [command("make")], test: [command("node", "test.mjs"), command("sh", "-c", "a && b"), command("pytest", "*")] };
+
+  async function launch(approved: boolean, profile: "quick_fix" | "cross_review" = "quick_fix", { prompt = "do it", script = "" } = {}) {
+    const f = setup("claude-code", { script });
+    fs.writeFileSync(path.join(f.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1, verify }));
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "config"], { cwd: f.ws.rootPath });
+    const ws = f.repo.updateWorkspaceAcpConfig(f.ws.id, loadAcpConfig(f.ws.rootPath), approved)!;
+    const { task } = await f.orchestrator.startTask(ws, prompt, { profile });
+    return { ...f.launches[0]!, f, task };
+  }
+
+  it("lets the agent run the approved test commands, and only those", async () => {
+    const { allow, input } = await launch(true);
+    // Not the build, and nothing a rule or a shell would read as more than the command.
+    expect(allow).toEqual(["Bash(node test.mjs)", "PowerShell(node test.mjs)"]);
+    expect(input.prompt).toContain("- node test.mjs");
+    expect(input.prompt).not.toContain("pytest");
+  });
+
+  it.each([
+    ["a test script", '{"scripts":{"test":"node test.mjs"}}', ["Bash(npm test)", "PowerShell(npm test)"]],
+    ["no test script", '{"scripts":{"build":"tsc"}}', []],
+    ["a broken package.json", "{", []]
+  ])("allows npm test without .acp.yaml only for %s", async (_, packageJson, expected) => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "package.json"), packageJson);
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "package"], { cwd: f.ws.rootPath });
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.allow).toEqual(expected);
+  });
+
+  it("looks for the test script in the branch tasks start from, not in the checkout", async () => {
+    const f = setup();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: f.ws.rootPath });
+    fs.writeFileSync(path.join(f.ws.rootPath, "package.json"), '{"scripts":{"test":"node test.mjs"}}');
+    git("add", ".");
+    git("commit", "-m", "package");
+    git("checkout", "-b", "other");
+    git("rm", "package.json");
+    git("commit", "-m", "no package");
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.allow).toContain("Bash(npm test)");
+  });
+
+  it.each(["antigravity-cli", "claude-code"])("tells only agy to read files without the shell (%s)", async (id) => {
+    const f = setup(id);
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.input.prompt.includes("not with shell commands")).toBe(id === "antigravity-cli");
+  });
+
+  it("keeps the commands in a prompt that is cut", async () => {
+    const { input } = await launch(true, "quick_fix", { prompt: "t".repeat(40_000) });
+    expect(input.prompt).toContain("prompt truncated");
+    expect(input.prompt.endsWith("- node test.mjs")).toBe(true);
+    expect(clampCliPrompt(input.prompt)).toBe(input.prompt);
+  });
+
+  it("stops allowing a command that has left .acp.yaml since the task started", async () => {
+    const { f, task } = await launch(true, "quick_fix", { script: "setInterval(() => {}, 1000)" });
+    fs.writeFileSync(path.join(f.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1 }));
+    await f.orchestrator.steerTask(task.id, "go on");
+    expect(f.launches[1]!.allow).toEqual([]);
+  });
+
+  it.each([["without approval", false, "quick_fix"], ["in a read-only run", true, "cross_review"]] as const)(
+    "allows nothing %s", async (_, approved, profile) => {
+      const { allow, input } = await launch(approved, profile);
+      expect(allow).toEqual([]);
+      expect(input.prompt).not.toContain("# Tests");
+    });
+});
 
 describe("skills of a run", () => {
   it("puts chosen skills in full before the catalog", async () => {

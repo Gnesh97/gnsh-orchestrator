@@ -76,7 +76,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                 <Switch checked={workspace.allowBootstrapCommands} disabled={syncing} onCheckedChange={(value) => onSync(value)} />
                 <span className="flex flex-col">
                   <span>Allow project setup commands</span>
-                  <span className="text-xs text-muted-foreground">These run commands written in this repository's .acp.yaml on your computer.</span>
+                  <span className="text-xs text-muted-foreground">These run commands written in this repository's .acp.yaml on your computer. Agents may also run its test commands without asking.</span>
                 </span>
               </label>
             </>) : <p className="text-muted-foreground">Add a project to change its settings.</p>}

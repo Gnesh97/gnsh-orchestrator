@@ -348,6 +348,15 @@ describe("Golden Trace Replay", () => {
     expect(buildCliSettingsPayload("claude-code", [], undefined, [" "])).toBeNull();
   });
 
+  it("allows the given commands to run without asking", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    const allow = (id: string) => buildCliSettingsPayload(id, [], undefined, [], ["node test.mjs"]);
+
+    expect(allow("claude-code")).toEqual({ permissions: { allow: ["Bash(node test.mjs)", "PowerShell(node test.mjs)"] } });
+    expect(allow("antigravity-cli")).toEqual({ permissions: { allow: ["command(node test.mjs)"] } });
+    expect(allow("codex-cli")).toBeNull();
+  });
+
   it("gives claude one --add-dir per extra folder, on new and resumed runs", () => {
     const claude = getAdapter("claude-code");
     const input = { cwd: "/repo", prompt: "hi", addDirs: ["/a", "/b c"] };

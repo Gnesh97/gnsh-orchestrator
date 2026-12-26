@@ -29,21 +29,32 @@ function denyRules(adapterId: string, paths: string[], readOnlyPaths: string[]):
   return [];
 }
 
+// Codex has no rules: its sandbox already runs commands inside the worktree.
+function allowRules(adapterId: string, commands: string[]): string[] {
+  // Claude Code uses either shell on Windows.
+  if (adapterId === "claude-code") return commands.flatMap((c) => [`Bash(${c})`, `PowerShell(${c})`]);
+  if (adapterId === "antigravity-cli") return commands.map((c) => `command(${c})`);
+  return [];
+}
+
 export function buildCliSettingsPayload(
   adapterId: string,
   deniedAbsPaths: string[],
   mcp?: { serverName: string; readOnly: boolean },
-  readOnlyPaths: string[] = []
+  readOnlyPaths: string[] = [],
+  /** Command lines the CLI may run without asking. */
+  allowedCommands: string[] = []
 ): Record<string, unknown> | null {
   const clean = (paths: string[]) => paths.map((p) => p.trim()).filter(Boolean);
   const deny = denyRules(adapterId, clean(deniedAbsPaths), clean(readOnlyPaths));
   // Headless agy auto-denies MCP tools without an allow rule.
   const agyMcp = adapterId === "antigravity-cli" ? mcp : undefined;
   if (agyMcp?.readOnly) deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
-  if (deny.length === 0 && !agyMcp) return null;
+  const allow = [...(agyMcp ? [`mcp(${agyMcp.serverName}/*)`] : []), ...allowRules(adapterId, allowedCommands)];
+  if (deny.length === 0 && allow.length === 0) return null;
   return {
     permissions: {
-      ...(agyMcp ? { allow: [`mcp(${agyMcp.serverName}/*)`] } : {}),
+      ...(allow.length > 0 ? { allow } : {}),
       ...(deny.length > 0 ? { deny: Array.from(new Set(deny)) } : {})
     }
   };
