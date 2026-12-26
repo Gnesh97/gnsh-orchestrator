@@ -145,6 +145,25 @@ describe("test commands of a run", () => {
     expect(f.launches[0]!.allow).toEqual(expected);
   });
 
+  it("looks for the test script in the branch tasks start from, not in the checkout", async () => {
+    const f = setup();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: f.ws.rootPath });
+    fs.writeFileSync(path.join(f.ws.rootPath, "package.json"), '{"scripts":{"test":"node test.mjs"}}');
+    git("add", ".");
+    git("commit", "-m", "package");
+    git("checkout", "-b", "other");
+    git("rm", "package.json");
+    git("commit", "-m", "no package");
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.allow).toContain("Bash(npm test)");
+  });
+
+  it.each(["antigravity-cli", "claude-code"])("tells only agy to read files without the shell (%s)", async (id) => {
+    const f = setup(id);
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.input.prompt.includes("not with shell commands")).toBe(id === "antigravity-cli");
+  });
+
   it("keeps the commands in a prompt that is cut", async () => {
     const { input } = await launch(true, "quick_fix", { prompt: "t".repeat(40_000) });
     expect(input.prompt).toContain("prompt truncated");

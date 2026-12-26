@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -368,9 +369,12 @@ const MAX_TEST_COMMAND_CHARS = 200;
 // Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
 const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
 
-function hasNpmTestScript(rootPath: string): boolean {
+// Read from the branch tasks start from: not what happens to be checked out, and not what an agent has edited.
+function hasNpmTestScript({ rootPath, mainBranch }: Workspace): boolean {
   try {
-    return Boolean(JSON.parse(fs.readFileSync(path.join(rootPath, "package.json"), "utf8")).scripts?.test);
+    const manifest = execFileSync("git", ["show", `${mainBranch}:package.json`, "--"],
+      { cwd: rootPath, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5_000 });
+    return Boolean(JSON.parse(manifest).scripts?.test);
   } catch {
     return false;
   }
@@ -389,8 +393,7 @@ function approvedTestCommands(workspace: Workspace): string[] {
   } catch {
     return [];
   }
-  // Looked up in the user's checkout, so an agent cannot turn a project into one that has tests.
-  if (!config) return hasNpmTestScript(workspace.rootPath) ? ["npm test"] : [];
+  if (!config) return hasNpmTestScript(workspace) ? ["npm test"] : [];
   if (!verificationCommandsApproved(workspace, config)) return [];
   return config.verify.test
     .map(({ command, args }) => [command, ...args])
@@ -399,6 +402,9 @@ function approvedTestCommands(workspace: Workspace): string[] {
     // The hint has to fit on the command line next to the prompt.
     .filter((line) => line.length <= MAX_TEST_COMMAND_CHARS);
 }
+
+// agy often reads files with a shell command. Headless, that is denied and the run ends with nothing changed.
+const AGY_HINT = "# Files\nRead, search and list files with your file tools, not with shell commands: a shell command that was not allowed to you is denied and ends the run.";
 
 const testHint = (commands: string[]): string =>
   `# Tests\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
@@ -1605,7 +1611,8 @@ export class RunOrchestrator {
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
         mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands);
       // A long prompt is cut at its end, so the room for the hint is taken off first.
-      const hint = testCommands.length ? `\n\n${testHint(testCommands)}` : "";
+      const hint = [adapter.id === "antigravity-cli" && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
+        .filter(Boolean).map((block) => `\n\n${block}`).join("");
       const hintCost = [...hint].reduce((sum, character) => sum + promptCost(character), 0);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
