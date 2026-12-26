@@ -1,3 +1,4 @@
+import { getAdapter } from "@acp/adapters";
 import { describe, expect, it } from "vitest";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import type { ParsedAdapterEvent } from "@acp/shared";
@@ -64,6 +65,19 @@ describe("CircuitBreaker", () => {
     expect(breaker.recordEvent(event("run.tool", "command_execution", { item: { exit_code: 1, aggregated_output: denial } }))).toEqual({ tripped: false });
     // A denial is not a success either: the failure before it still counts.
     expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
+  });
+
+  it("never trips on a Claude Code run whose tools GateGuard refuses", () => {
+    const claude = getAdapter("claude-code");
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 1, maxConsecutiveToolErrors: 1, maxDiffLines: 100 });
+    const reason = "[Fact-Forcing Gate]\n\nBefore the first Bash command this session, present these facts:";
+    const lines = [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: reason }] } },
+      { type: "result", is_error: true, result: reason }
+    ];
+    for (const line of lines) expect(breaker.recordEvent(claude.parseLine(JSON.stringify(line), "stdout"))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(claude.parseLine("[Fact-Forcing Gate] GateGuard state could not be persisted.", "stderr"))).toEqual({ tripped: false });
   });
 
   it("distinguishes tool starts, successful completions and nested failed results", () => {
