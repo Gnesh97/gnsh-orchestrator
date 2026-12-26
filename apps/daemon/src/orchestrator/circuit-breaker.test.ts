@@ -55,6 +55,17 @@ describe("CircuitBreaker", () => {
     expect(breaker.recordEvent(event("run.tool", "ok"))).toEqual({ tripped: false });
   });
 
+  it("does not count GateGuard denials, which ask for facts and then let the same action through", () => {
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 2, maxConsecutiveToolErrors: 2, maxDiffLines: 100 });
+    const denial = "[Fact-Forcing Gate]\n\nBefore editing a.ts, present these facts:";
+    expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.error", denial, { step_update: { step_type: "tool" } }))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.error", denial))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.tool", "command_execution", { item: { exit_code: 1, aggregated_output: denial } }))).toEqual({ tripped: false });
+    // A denial is not a success either: the failure before it still counts.
+    expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
+  });
+
   it("distinguishes tool starts, successful completions and nested failed results", () => {
     const breaker = new CircuitBreaker({ maxRepeatedErrors: 9, maxConsecutiveToolErrors: 2, maxDiffLines: 100 });
     expect(breaker.recordEvent(event("run.tool", "ok", { exit_code: 0, error: false }))).toEqual({ tripped: false });

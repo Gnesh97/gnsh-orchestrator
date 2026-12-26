@@ -152,6 +152,15 @@ function highSignalMessages(adapter: AdapterContract, output: string): string[] 
   });
 }
 
+/** What a failed CLI run reported as errors. Answers and echoed input are not read as a limit message. */
+function errorLines(adapter: AdapterContract, output: { stdout?: string; stderr?: string }): string {
+  const reported = (output.stdout ?? "").split(/\r?\n/).flatMap((line) => {
+    const event = adapter.parseLine(line, "stdout");
+    return event.type === "run.error" ? [event.summary] : [];
+  });
+  return [...reported, output.stderr ?? ""].join("\n").trim();
+}
+
 /** Candidate walk: the whole output, then CLI messages (last first), then raw lines (last first). */
 function findInCliOutput<T>(adapter: AdapterContract, output: string, parse: (block: string) => T | null): T | null {
   const whole = findInText(output, parse);
@@ -233,16 +242,21 @@ export class VerificationGate {
     let audit: EvidenceBundlePayload["audit"] = null;
     if (opts.diff.trim().length > 0 && this.deps.providerPool) {
       const pool = this.deps.providerPool;
-      let membership = pool.selectMembership({ excludeIds: opts.primaryMembershipId ? new Set([opts.primaryMembershipId]) : undefined });
-      let sameMembershipFallback = false;
-      if (!membership && opts.primaryMembershipId) {
-        const fallback = pool.selectMembership({ preferredId: opts.primaryMembershipId });
-        if (fallback?.id === opts.primaryMembershipId) {
-          membership = fallback;
-          sameMembershipFallback = true;
+      // Accounts that turned out to be at their limit: the next one in line reviews instead.
+      const limited = new Set<string>();
+      for (;;) {
+        const excludeIds = new Set(limited);
+        if (opts.primaryMembershipId) excludeIds.add(opts.primaryMembershipId);
+        let membership = pool.selectMembership({ excludeIds });
+        let sameMembershipFallback = false;
+        if (!membership && opts.primaryMembershipId && !limited.has(opts.primaryMembershipId)) {
+          const fallback = pool.selectMembership({ preferredId: opts.primaryMembershipId, excludeIds: limited });
+          if (fallback?.id === opts.primaryMembershipId) {
+            membership = fallback;
+            sameMembershipFallback = true;
+          }
         }
-      }
-      if (membership) {
+        if (!membership) break;
         const adapter = this.resolveAdapter(membership.adapter);
         pool.acquireSlot(membership.id);
         try {
@@ -258,13 +272,20 @@ export class VerificationGate {
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
           const parsed = parseAuditOutput(adapter, [result.stdout, result.stderr].filter(Boolean).join("\n"));
           audit = { reviewerMembershipId: membership.id, reviewerAdapter: adapter.id, sameMembershipFallback, ...parsed };
+          break;
         } catch (error) {
           const summary = `Audit unavailable (${(error as NodeJS.ErrnoException).code ?? "execution error"})`;
           audit = { reviewerMembershipId: membership.id, reviewerAdapter: adapter.id, sameMembershipFallback, summary, findings: [{ severity: "high", summary }] };
+          const failure = errorLines(adapter, error as { stdout?: string; stderr?: string });
+          const classified = failure ? adapter.classifyError(failure, pool.getErrorRules()) : null;
+          if (classified?.errorClass !== "rate_limit") break;
+          if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+          limited.add(membership.id);
         } finally {
           pool.releaseSlot(membership.id);
         }
-      } else {
+      }
+      if (!audit) {
         const summary = "No eligible reviewer membership is available";
         audit = { reviewerMembershipId: null, reviewerAdapter: null, sameMembershipFallback: false, summary, findings: [{ severity: "high", summary }] };
       }

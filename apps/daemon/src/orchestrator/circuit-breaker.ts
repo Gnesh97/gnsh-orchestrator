@@ -26,6 +26,16 @@ function normalizedError(summary: string): string {
     .replace(/\s+/g, " ").trim();
 }
 
+/**
+ * GateGuard (a user's own PreToolUse hook) refuses the first try on purpose, asks the agent for facts
+ * and allows the retry, so its denials say nothing about the run being stuck.
+ */
+const HOOK_GATE_MARKER = "[Fact-Forcing Gate]";
+
+function isGateDenial(event: ParsedAdapterEvent): boolean {
+  return event.summary.includes(HOOK_GATE_MARKER) || JSON.stringify(event.data ?? {}).includes(HOOK_GATE_MARKER);
+}
+
 /** Finds commands that must be approved before the run can continue. */
 export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction | null {
   if (event.type !== "run.tool") return null;
@@ -94,6 +104,7 @@ export class CircuitBreaker {
 
   recordEvent(event: ParsedAdapterEvent): CircuitResult {
     if (event.type === "run.error") {
+      if (isGateDenial(event)) return { tripped: false };
       const normalized = normalizedError(event.summary);
       const fp = fingerprint("error", normalized);
       const count = (this.repeated.get(fp) ?? 0) + 1;
@@ -118,7 +129,8 @@ export class CircuitBreaker {
         (typeof data.exitCode === "number" && data.exitCode !== 0)) ||
         /(?:failed|failure|timeout|denied|exception|tool_error)/i.test(event.summary);
       const starting = toolRecords.some((data) => /^(?:active|in_progress|started|pending)$/i.test(String(data.state ?? data.status ?? "")) || data.type === "tool_use" || data.type === "item.started");
-      return starting && !isError ? { tripped: false } : this.recordToolResult(event, isError);
+      if ((starting && !isError) || (isError && isGateDenial(event))) return { tripped: false };
+      return this.recordToolResult(event, isError);
     }
 
     // Output and other events do not prove a successful tool completion.
