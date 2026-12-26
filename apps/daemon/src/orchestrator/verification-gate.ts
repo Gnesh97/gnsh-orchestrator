@@ -66,6 +66,8 @@ type VerificationOptions = {
   primaryMembershipId: string | null;
   skipVerification?: boolean;
   taskEnv?: Record<string, string>;
+  /** True once the task or the daemon is stopping: no further reviewer is started. */
+  stopRequested?: () => boolean;
 };
 
 function diffLines(diff: string): number {
@@ -281,6 +283,7 @@ export class VerificationGate {
           if (classified?.errorClass !== "rate_limit") break;
           if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
           limited.add(membership.id);
+          if (opts.stopRequested?.()) break;
         } finally {
           pool.releaseSlot(membership.id);
         }

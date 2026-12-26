@@ -30,10 +30,12 @@ function normalizedError(summary: string): string {
  * GateGuard (a user's own PreToolUse hook) refuses the first try on purpose, asks the agent for facts
  * and allows the retry, so its denials say nothing about the run being stuck.
  */
-const HOOK_GATE_MARKER = "[Fact-Forcing Gate]";
+// The banner opens a denial, at most after a CLI's own "denied by hook:" prefix. Output that merely quotes it does not.
+const GATE_DENIAL = /^\s*(?:[^\n[]{0,80}(?:denied|blocked|hook)[^\n[]{0,40}:\s*)?\[Fact-Forcing Gate\]/i;
 
 function isGateDenial(event: ParsedAdapterEvent): boolean {
-  return event.summary.includes(HOOK_GATE_MARKER) || JSON.stringify(event.data ?? {}).includes(HOOK_GATE_MARKER);
+  return [event.summary, ...records(event.data).flatMap((record) => Object.values(record))]
+    .some((value) => typeof value === "string" && GATE_DENIAL.test(value));
 }
 
 /** Finds commands that must be approved before the run can continue. */

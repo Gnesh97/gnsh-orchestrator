@@ -67,6 +67,13 @@ describe("CircuitBreaker", () => {
     expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
   });
 
+  it("counts a failed command whose output only quotes the GateGuard banner", () => {
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 9, maxConsecutiveToolErrors: 1, maxDiffLines: 100 });
+    const output = "AssertionError: expected '[Fact-Forcing Gate]' to equal ''";
+    expect(breaker.recordEvent(event("run.tool", "npm test", { item: { command: "grep '[Fact-Forcing Gate]' .", exit_code: 1, aggregated_output: output } })))
+      .toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
+  });
+
   it("never trips on a Claude Code run whose tools GateGuard refuses", () => {
     const claude = getAdapter("claude-code");
     const breaker = new CircuitBreaker({ maxRepeatedErrors: 1, maxConsecutiveToolErrors: 1, maxDiffLines: 100 });

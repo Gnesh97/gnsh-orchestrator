@@ -197,6 +197,13 @@ describe("VerificationGate", () => {
     expect(built).toEqual(["reviewer", "spare", "spare"]);
   });
 
+  it("starts no further review once the task is being stopped", async () => {
+    const { built, gate } = limitedReviewer(membership);
+    const result = await gate.run({ ...audited, stopRequested: () => true });
+    expect(built).toEqual(["reviewer"]);
+    expect(result.audit?.findings).toEqual([{ severity: "high", summary: expect.stringContaining("Audit unavailable") }]);
+  });
+
   it("still blocks when every account that could review is at its limit", async () => {
     const { gate } = limitedReviewer(membership, []);
     const fresh = await gate.run(audited);
