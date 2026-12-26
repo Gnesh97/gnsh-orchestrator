@@ -1,6 +1,6 @@
 {
   "name": "@acp/desktop",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Desktop cockpit that runs local AI coding CLIs on your own subscriptions",
   "author": "Gnesh97",
   "private": true,

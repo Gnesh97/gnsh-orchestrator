@@ -2102,7 +2102,8 @@ export class RunOrchestrator {
     const evidence = await this.deps.verificationGate.run({
       task, workspace, worktreePath: task.worktreePath, acpConfig,
       commandsApproved: verificationCommandsApproved(workspace, acpConfig), diff,
-      primaryMembershipId: membershipId, skipVerification, taskEnv: this.taskEnv(task.id)
+      primaryMembershipId: membershipId, skipVerification, taskEnv: this.taskEnv(task.id),
+      stopRequested: () => this.stopped || this.stopRequested.has(task.id)
     });
     const artifact = this.persistEvidence(task.id, runId, evidence);
     this.deps.playbooks?.record(task, evidence.checks);

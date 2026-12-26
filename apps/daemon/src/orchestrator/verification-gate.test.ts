@@ -157,6 +157,59 @@ describe("VerificationGate", () => {
     expect(calls.at(-1)).toMatchObject({ readOnly: true, effort: "low" });
   });
 
+  // The first account answers as a CLI that is at its limit, every other one reviews.
+  const limitedReviewer = (limited: ProviderMembershipConfig, others = ["spare"]) => {
+    const codex = getAdapter("codex-cli");
+    const cooled = new Set<string>();
+    const built: string[] = [];
+    let current = "";
+    const fake = {
+      id: "codex-cli", binary: process.execPath,
+      buildCommand: (input: AdapterRunInput) => ({ command: process.execPath, args: ["-e", current === limited.id
+        ? `console.log(${JSON.stringify('{"type":"error","message":"429 Too Many Requests: Rate limit reached. Try again in 120 seconds."}')});process.exit(1)`
+        : `console.log(${JSON.stringify('{"summary":"ok","findings":[]}')})`], cwd: input.cwd }),
+      parseLine: (line: string, stream: "stdout" | "stderr") => codex.parseLine(line, stream),
+      classifyError: codex.classifyError.bind(codex)
+    } as unknown as AdapterContract;
+    const pool = {
+      selectMembership: vi.fn((opts: { excludeIds?: Set<string> }) => {
+        const found = [limited, ...others.map((id) => ({ ...membership, id }))].find((m) => !cooled.has(m.id) && !opts.excludeIds?.has(m.id)) ?? null;
+        current = found?.id ?? "";
+        return found;
+      }),
+      acquireSlot: vi.fn((id: string) => built.push(id)), releaseSlot: vi.fn(),
+      markCooldown: vi.fn((id: string) => cooled.add(id)),
+      getErrorRules: () => ({ rate_limit: ["too many requests"], auth: [], transient: [] })
+    };
+    return { pool, built, gate: new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake }) };
+  };
+  const audited = { task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" };
+
+  it("moves the audit to another account when the reviewer is at its limit, and rests that account", async () => {
+    const { pool, built, gate } = limitedReviewer(membership);
+    const result = await gate.run(audited);
+    expect(result.audit).toMatchObject({ reviewerMembershipId: "spare", findings: [] });
+    expect(pool.markCooldown).toHaveBeenCalledWith("reviewer", 120, expect.stringContaining("429"));
+    expect(built).toEqual(["reviewer", "spare"]);
+    expect(pool.releaseSlot).toHaveBeenCalledTimes(2);
+    // The next task does not ask the limited account again.
+    await gate.run(audited);
+    expect(built).toEqual(["reviewer", "spare", "spare"]);
+  });
+
+  it("starts no further review once the task is being stopped", async () => {
+    const { built, gate } = limitedReviewer(membership);
+    const result = await gate.run({ ...audited, stopRequested: () => true });
+    expect(built).toEqual(["reviewer"]);
+    expect(result.audit?.findings).toEqual([{ severity: "high", summary: expect.stringContaining("Audit unavailable") }]);
+  });
+
+  it("still blocks when every account that could review is at its limit", async () => {
+    const { gate } = limitedReviewer(membership, []);
+    const fresh = await gate.run(audited);
+    expect(fresh.audit?.findings).toEqual([{ severity: "high", summary: expect.stringContaining("Audit unavailable") }]);
+  });
+
   it("gives check commands the task environment", async () => {
     const acpConfig = AcpProjectConfigSchema.parse({ version: 1, verify: { test: [{ command: process.execPath, args: ["-e", "console.log(process.env.ACP_PORT)"] }] } });
     const result = await new VerificationGate().run({ task, workspace, worktreePath: process.cwd(), acpConfig, commandsApproved: true, diff: "", primaryMembershipId: null, taskEnv: { ACP_PORT: "42420" } });

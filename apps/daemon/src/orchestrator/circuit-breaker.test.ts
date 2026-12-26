@@ -1,3 +1,4 @@
+import { getAdapter } from "@acp/adapters";
 import { describe, expect, it } from "vitest";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import type { ParsedAdapterEvent } from "@acp/shared";
@@ -53,6 +54,37 @@ describe("CircuitBreaker", () => {
     expect(breaker.recordEvent(event("run.output", "ordinary output"))).toEqual({ tripped: false });
     expect(breaker.recordEvent(event("run.tool", "tool_error", { status: "failed" }))).toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
     expect(breaker.recordEvent(event("run.tool", "ok"))).toEqual({ tripped: false });
+  });
+
+  it("does not count GateGuard denials, which ask for facts and then let the same action through", () => {
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 2, maxConsecutiveToolErrors: 2, maxDiffLines: 100 });
+    const denial = "[Fact-Forcing Gate]\n\nBefore editing a.ts, present these facts:";
+    expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.error", denial, { step_update: { step_type: "tool" } }))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.error", denial))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(event("run.tool", "command_execution", { item: { exit_code: 1, aggregated_output: denial } }))).toEqual({ tripped: false });
+    // A denial is not a success either: the failure before it still counts.
+    expect(breaker.recordEvent(event("run.tool", "failed", { error: "no" }))).toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
+  });
+
+  it("counts a failed command whose output only quotes the GateGuard banner", () => {
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 9, maxConsecutiveToolErrors: 1, maxDiffLines: 100 });
+    const output = "AssertionError: expected '[Fact-Forcing Gate]' to equal ''";
+    expect(breaker.recordEvent(event("run.tool", "npm test", { item: { command: "grep '[Fact-Forcing Gate]' .", exit_code: 1, aggregated_output: output } })))
+      .toMatchObject({ tripped: true, reason: "consecutive_tool_errors" });
+  });
+
+  it("never trips on a Claude Code run whose tools GateGuard refuses", () => {
+    const claude = getAdapter("claude-code");
+    const breaker = new CircuitBreaker({ maxRepeatedErrors: 1, maxConsecutiveToolErrors: 1, maxDiffLines: 100 });
+    const reason = "[Fact-Forcing Gate]\n\nBefore the first Bash command this session, present these facts:";
+    const lines = [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: reason }] } },
+      { type: "result", is_error: true, result: reason }
+    ];
+    for (const line of lines) expect(breaker.recordEvent(claude.parseLine(JSON.stringify(line), "stdout"))).toEqual({ tripped: false });
+    expect(breaker.recordEvent(claude.parseLine("[Fact-Forcing Gate] GateGuard state could not be persisted.", "stderr"))).toEqual({ tripped: false });
   });
 
   it("distinguishes tool starts, successful completions and nested failed results", () => {
